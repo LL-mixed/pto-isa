@@ -13,7 +13,10 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <pto/common/constants.hpp>
 #include <cassert>
+#include <limits>
+#include <vector>
 #include "pto/cpu/parallel.hpp"
+#include "pto/cpu/ub_gm_access.hpp"
 #include "common.hpp"
 #include "MXTypes.hpp"
 #include "nz_utils.hpp"
@@ -235,14 +238,50 @@ PTO_INTERNAL void TSTORE_IMPL(GlobalData &dst, TileData &src, const std::vector<
     static_assert(GlobalData::layout == pto::Layout::ND || GlobalData::layout == pto::Layout::DN ||
                       GlobalData::layout == pto::Layout::NZ || GlobalData::layout == pto::Layout::NDC1HWC0,
                   "Only ND, DN, NZ and NDC1HWC0 GLobal Tensors are currently supported");
+    auto *destination = dst.data();
+    if (cpu::ub_gm::isReservedAddress(reinterpret_cast<uintptr_t>(destination))) {
+        if constexpr (GlobalData::layout != pto::Layout::ND || atomicAdd) {
+            throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::BadMemref);
+        } else {
+            const uint64_t shapes[5] = {
+                static_cast<uint64_t>(dst.GetShape(pto::GlobalTensorDim::DIM_0)),
+                static_cast<uint64_t>(dst.GetShape(pto::GlobalTensorDim::DIM_1)),
+                static_cast<uint64_t>(dst.GetShape(pto::GlobalTensorDim::DIM_2)),
+                static_cast<uint64_t>(dst.GetShape(pto::GlobalTensorDim::DIM_3)),
+                static_cast<uint64_t>(dst.GetShape(pto::GlobalTensorDim::DIM_4)),
+            };
+            const uint64_t strides[5] = {
+                static_cast<uint64_t>(dst.GetStride(pto::GlobalTensorDim::DIM_0)),
+                static_cast<uint64_t>(dst.GetStride(pto::GlobalTensorDim::DIM_1)),
+                static_cast<uint64_t>(dst.GetStride(pto::GlobalTensorDim::DIM_2)),
+                static_cast<uint64_t>(dst.GetStride(pto::GlobalTensorDim::DIM_3)),
+                static_cast<uint64_t>(dst.GetStride(pto::GlobalTensorDim::DIM_4)),
+            };
+            const uint64_t elements = cpu::ub_gm::contiguousElementCount(shapes, strides, 5);
+            if (elements > std::numeric_limits<uint64_t>::max() / sizeof(typename GlobalData::DType) ||
+                elements > std::numeric_limits<size_t>::max()) {
+                throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::BadMemref);
+            }
+            const uint64_t bytes = elements * sizeof(typename GlobalData::DType);
+            std::vector<typename GlobalData::DType> scratch(static_cast<size_t>(elements));
+            TStore<GlobalData, TileData, quantMode, applyRelu, atomicAdd>(
+                scratch.data(), src.data(), scalars, shapes[0], shapes[1], shapes[2], shapes[3], shapes[4], strides[0],
+                strides[1], strides[2], strides[3], strides[4], src.GetValidRow(), src.GetValidCol()
+            );
+            if (!cpu::ub_gm::write(destination, scratch.data(), bytes)) {
+                throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::ExecutionFailed);
+            }
+            return;
+        }
+    }
     if constexpr (GlobalData::layout == pto::Layout::NDC1HWC0) {
-        TStore6HD<TileData, GlobalData>(dst.data(), src.data(), dst.GetShape(0), dst.GetShape(1), dst.GetShape(2),
+        TStore6HD<TileData, GlobalData>(destination, src.data(), dst.GetShape(0), dst.GetShape(1), dst.GetShape(2),
                                         dst.GetShape(3), dst.GetShape(4), dst.GetStride(0), dst.GetStride(1),
                                         dst.GetStride(2), dst.GetStride(3), dst.GetStride(4), src.GetShape(0),
                                         src.GetShape(1), src.GetShape(2), src.GetShape(3), src.GetShape(4));
     } else {
         TStore<GlobalData, TileData, quantMode, applyRelu, atomicAdd>(
-            dst.data(), src.data(), scalars, dst.GetShape(pto::GlobalTensorDim::DIM_0),
+            destination, src.data(), scalars, dst.GetShape(pto::GlobalTensorDim::DIM_0),
             dst.GetShape(pto::GlobalTensorDim::DIM_1), dst.GetShape(pto::GlobalTensorDim::DIM_2),
             dst.GetShape(pto::GlobalTensorDim::DIM_3), dst.GetShape(pto::GlobalTensorDim::DIM_4),
             dst.GetStride(pto::GlobalTensorDim::DIM_0), dst.GetStride(pto::GlobalTensorDim::DIM_1),

@@ -20,9 +20,9 @@ AICORE void runTAdd(__gm__ T __out__ *out, __gm__ T __in__ *src0, __gm__ T __in_
     using DynStridDim5 = Stride<1, 1, 1, kGCols_, 1>;
     using GlobalData = GlobalTensor<T, DynShapeDim5, DynStridDim5>;
     using TileData = Tile<TileType::Vec, T, kTRows_, kTCols_, BLayout::RowMajor, -1, -1>;
-    TileData src0Tile(kTRows_, kTCols_);
-    TileData src1Tile(kTRows_, kTCols_);
-    TileData dstTile(kTRows_, kTCols_);
+    TileData src0Tile(kGRows_, kGCols_);
+    TileData src1Tile(kGRows_, kGCols_);
+    TileData dstTile(kGRows_, kGCols_);
     TASSIGN(src0Tile, 0x0);
     TASSIGN(src1Tile, 0x4000);
     TASSIGN(dstTile, 0x8000);
@@ -52,6 +52,7 @@ void LaunchTAdd(T *out, T *src0, T *src1, void *stream)
 }
 
 template void LaunchTAdd<float, 64, 64, 64, 64>(float *out, float *src0, float *src1, void *stream);
+template void LaunchTAdd<float, 3, 5, 4, 8>(float *out, float *src0, float *src1, void *stream);
 template void LaunchTAdd<int32_t, 64, 64, 64, 64>(int32_t *out, int32_t *src0, int32_t *src1, void *stream);
 template void LaunchTAdd<aclFloat16, 16, 256, 16, 256>(aclFloat16 *out, aclFloat16 *src0, aclFloat16 *src1,
                                                        void *stream);

@@ -13,7 +13,10 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <unistd.h>
 #include <cassert>
+#include <limits>
+#include <vector>
 #include "pto/cpu/parallel.hpp"
+#include "pto/cpu/ub_gm_access.hpp"
 #include "nz_utils.hpp"
 
 namespace pto {
@@ -226,7 +229,43 @@ PTO_INTERNAL void TLOAD_TILE_IMPL(TileData &dst, GlobalData &src)
     static_assert(GlobalData::layout == pto::Layout::ND || GlobalData::layout == pto::Layout::DN ||
                       GlobalData::layout == pto::Layout::NZ,
                   "Only ND, DN and NZ GLobal Tensors are currently supported");
-    TLoad<TileData, GlobalData>(dst.data(), src.data(), src.GetShape(pto::GlobalTensorDim::DIM_0),
+    auto *source = src.data();
+    if (cpu::ub_gm::isReservedAddress(reinterpret_cast<uintptr_t>(source))) {
+        if constexpr (GlobalData::layout != pto::Layout::ND) {
+            throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::BadMemref);
+        } else {
+            const uint64_t shapes[5] = {
+                static_cast<uint64_t>(src.GetShape(pto::GlobalTensorDim::DIM_0)),
+                static_cast<uint64_t>(src.GetShape(pto::GlobalTensorDim::DIM_1)),
+                static_cast<uint64_t>(src.GetShape(pto::GlobalTensorDim::DIM_2)),
+                static_cast<uint64_t>(src.GetShape(pto::GlobalTensorDim::DIM_3)),
+                static_cast<uint64_t>(src.GetShape(pto::GlobalTensorDim::DIM_4)),
+            };
+            const uint64_t strides[5] = {
+                static_cast<uint64_t>(src.GetStride(pto::GlobalTensorDim::DIM_0)),
+                static_cast<uint64_t>(src.GetStride(pto::GlobalTensorDim::DIM_1)),
+                static_cast<uint64_t>(src.GetStride(pto::GlobalTensorDim::DIM_2)),
+                static_cast<uint64_t>(src.GetStride(pto::GlobalTensorDim::DIM_3)),
+                static_cast<uint64_t>(src.GetStride(pto::GlobalTensorDim::DIM_4)),
+            };
+            const uint64_t elements = cpu::ub_gm::contiguousElementCount(shapes, strides, 5);
+            if (elements > std::numeric_limits<uint64_t>::max() / sizeof(typename GlobalData::DType) ||
+                elements > std::numeric_limits<size_t>::max()) {
+                throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::BadMemref);
+            }
+            const uint64_t bytes = elements * sizeof(typename GlobalData::DType);
+            std::vector<typename GlobalData::DType> scratch(static_cast<size_t>(elements));
+            if (!cpu::ub_gm::read(source, scratch.data(), bytes)) {
+                throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::ExecutionFailed);
+            }
+            TLoad<TileData, GlobalData>(
+                dst.data(), scratch.data(), shapes[0], shapes[1], shapes[2], shapes[3], shapes[4], strides[0],
+                strides[1], strides[2], strides[3], strides[4], dst.GetValidRow(), dst.GetValidCol()
+            );
+            return;
+        }
+    }
+    TLoad<TileData, GlobalData>(dst.data(), source, src.GetShape(pto::GlobalTensorDim::DIM_0),
                                 src.GetShape(pto::GlobalTensorDim::DIM_1), src.GetShape(pto::GlobalTensorDim::DIM_2),
                                 src.GetShape(pto::GlobalTensorDim::DIM_3), src.GetShape(pto::GlobalTensorDim::DIM_4),
                                 src.GetStride(pto::GlobalTensorDim::DIM_0), src.GetStride(pto::GlobalTensorDim::DIM_1),

@@ -26,6 +26,7 @@ kernels/python/flash_atten/build_artifacts/
 bin/
 tests/npu/a2a3/src/st/build
 tests/npu/a5/src/st/build
+/tests/cpu/st/build-*/
 .arts
 docs/mkdocs/src/CONTRIBUTING.md
 docs/mkdocs/src/README.md
