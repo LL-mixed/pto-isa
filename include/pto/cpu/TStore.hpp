@@ -13,7 +13,9 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <pto/common/constants.hpp>
 #include <cassert>
+#include <limits>
 #include "pto/cpu/parallel.hpp"
+#include "pto/cpu/ub_gm_access.hpp"
 #include "common.hpp"
 
 namespace pto {
@@ -277,6 +279,32 @@ template <
     AtomicType atomicType = AtomicType::AtomicNone, TStoreL2Hint l2Control = TStoreL2Hint::NormalFirstVictim>
 PTO_INTERNAL void TSTORE_IMPL(GlobalData& dst, TileData& src, const std::vector<uint64_t>& scalars = {})
 {
+    auto* destination = dst.data();
+    if (cpu::ub_gm::isReservedAddress(reinterpret_cast<uintptr_t>(destination))) {
+        if constexpr (is_conv_tile_v<TileData> || GlobalData::layout == Layout::NDC1HWC0 ||
+                      atomicType != AtomicType::AtomicNone) {
+            throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::BadMemref);
+        } else {
+            using Element = typename GlobalData::DType;
+            const auto plan = cpu::ub_gm::tileAccessPlan<TileData>(dst);
+            if (plan.storageElements > std::numeric_limits<size_t>::max() / sizeof(Element)) {
+                throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::BadMemref);
+            }
+            cpu::ub_gm::resolve(reinterpret_cast<uintptr_t>(destination), plan.storageElements * sizeof(Element),
+                                cpu::ub_gm::Access::Write);
+            std::vector<Element> storage(plan.storageElements);
+            auto host = dst;
+            host.SetAddr(storage.data());
+            TStore<GlobalData, TileData, quantMode, applyRelu, atomicType>(host, src, scalars);
+            for (const auto& range : plan.ranges) {
+                if (!cpu::ub_gm::write(destination + range.offset, storage.data() + range.offset,
+                                       range.count * sizeof(Element))) {
+                    throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::ExecutionFailed);
+                }
+            }
+            return;
+        }
+    }
     if constexpr (is_conv_tile_v<TileData>) {
         // ConvTile stores only write the valid box, so every layout TStoreConv expands is accepted here.
         static_assert(

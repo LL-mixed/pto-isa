@@ -17,11 +17,13 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <unistd.h>
 
 #include <pto/common/constants.hpp>
 #include <pto/cpu/NPUMemoryModel.hpp>
 #include "pto/cpu/parallel.hpp"
+#include "pto/cpu/ub_gm_access.hpp"
 
 namespace pto {
 PTO_CPU_TARGET_NAMESPACE_BEGIN
@@ -541,6 +543,31 @@ __tf__ PTO_INLINE void TLOAD_CONVTILE_IMPL(ConTile& dst, GlobalData& src)
 template <TLoadL2Hint l2Control = TLoadL2Hint::NormalFirstVictim, typename TileData, typename GlobalData>
 PTO_INTERNAL void TLOAD_IMPL(TileData& dst, GlobalData& src)
 {
+    auto* source = src.data();
+    if (cpu::ub_gm::isReservedAddress(reinterpret_cast<uintptr_t>(source))) {
+        if constexpr (is_conv_tile_v<TileData>) {
+            throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::BadMemref);
+        } else {
+            using Element = typename GlobalData::DType;
+            const auto plan = cpu::ub_gm::tileAccessPlan<TileData>(src);
+            if (plan.storageElements > std::numeric_limits<size_t>::max() / sizeof(Element)) {
+                throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::BadMemref);
+            }
+            cpu::ub_gm::resolve(reinterpret_cast<uintptr_t>(source), plan.storageElements * sizeof(Element),
+                                cpu::ub_gm::Access::Read);
+            std::vector<Element> storage(plan.storageElements);
+            for (const auto& range : plan.ranges) {
+                if (!cpu::ub_gm::read(source + range.offset, storage.data() + range.offset,
+                                      range.count * sizeof(Element))) {
+                    throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::ExecutionFailed);
+                }
+            }
+            auto host = src;
+            host.SetAddr(storage.data());
+            TLOAD_TILE_IMPL<l2Control>(dst, host);
+            return;
+        }
+    }
     if constexpr (is_conv_tile_v<TileData>) {
         TLOAD_CONVTILE_IMPL<l2Control>(dst, src);
     } else {
