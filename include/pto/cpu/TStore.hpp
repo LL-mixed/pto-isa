@@ -240,7 +240,7 @@ PTO_INTERNAL void TSTORE_IMPL(GlobalData &dst, TileData &src, const std::vector<
                   "Only ND, DN, NZ and NDC1HWC0 GLobal Tensors are currently supported");
     auto *destination = dst.data();
     if (cpu::ub_gm::isReservedAddress(reinterpret_cast<uintptr_t>(destination))) {
-        if constexpr (GlobalData::layout != pto::Layout::ND || atomicAdd) {
+        if constexpr (GlobalData::layout == pto::Layout::NDC1HWC0 || atomicAdd) {
             throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::BadMemref);
         } else {
             const uint64_t shapes[5] = {
@@ -257,19 +257,29 @@ PTO_INTERNAL void TSTORE_IMPL(GlobalData &dst, TileData &src, const std::vector<
                 static_cast<uint64_t>(dst.GetStride(pto::GlobalTensorDim::DIM_3)),
                 static_cast<uint64_t>(dst.GetStride(pto::GlobalTensorDim::DIM_4)),
             };
-            const uint64_t elements = cpu::ub_gm::contiguousElementCount(shapes, strides, 5);
-            if (elements > std::numeric_limits<uint64_t>::max() / sizeof(typename GlobalData::DType) ||
-                elements > std::numeric_limits<size_t>::max()) {
+            uint64_t tileElements = 0;
+            if (!cpu::ub_gm::checkedMul(static_cast<uint64_t>(TileData::Rows), static_cast<uint64_t>(TileData::Cols),
+                                        &tileElements)) {
                 throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::BadMemref);
             }
-            const uint64_t bytes = elements * sizeof(typename GlobalData::DType);
-            std::vector<typename GlobalData::DType> scratch(static_cast<size_t>(elements));
+            const cpu::ub_gm::TensorAccessPlan plan = cpu::ub_gm::tensorAccessPlan(shapes, strides, 5, tileElements);
+            uint64_t storageBytes = 0;
+            if (!cpu::ub_gm::checkedMul(plan.storageElements, sizeof(typename GlobalData::DType), &storageBytes) ||
+                plan.storageElements > std::numeric_limits<size_t>::max() / sizeof(typename GlobalData::DType)) {
+                throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::BadMemref);
+            }
+            (void)cpu::ub_gm::resolve(reinterpret_cast<uintptr_t>(destination), storageBytes,
+                                      cpu::ub_gm::Access::Write);
+            std::vector<typename GlobalData::DType> scratch(static_cast<size_t>(plan.storageElements));
             TStore<GlobalData, TileData, quantMode, applyRelu, atomicAdd>(
                 scratch.data(), src.data(), scalars, shapes[0], shapes[1], shapes[2], shapes[3], shapes[4], strides[0],
-                strides[1], strides[2], strides[3], strides[4], src.GetValidRow(), src.GetValidCol()
-            );
-            if (!cpu::ub_gm::write(destination, scratch.data(), bytes)) {
-                throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::ExecutionFailed);
+                strides[1], strides[2], strides[3], strides[4], src.GetValidRow(), src.GetValidCol());
+            for (const cpu::ub_gm::ElementRange &range : plan.ranges) {
+                uint64_t rangeBytes = 0;
+                if (!cpu::ub_gm::checkedMul(range.count, sizeof(typename GlobalData::DType), &rangeBytes) ||
+                    !cpu::ub_gm::write(destination + range.offset, scratch.data() + range.offset, rangeBytes)) {
+                    throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::ExecutionFailed);
+                }
             }
             return;
         }

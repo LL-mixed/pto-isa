@@ -11,11 +11,13 @@
 #ifndef PTO_CPU_UB_GM_ACCESS_H_
 #define PTO_CPU_UB_GM_ACCESS_H_
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 namespace pto::cpu::ub_gm {
 
@@ -137,6 +139,15 @@ inline bool checkedAdd(uint64_t lhs, uint64_t rhs, uint64_t *sum)
     return true;
 }
 
+inline bool checkedMul(uint64_t lhs, uint64_t rhs, uint64_t *product)
+{
+    if (lhs != 0 && rhs > std::numeric_limits<uint64_t>::max() / lhs) {
+        return false;
+    }
+    *product = lhs * rhs;
+    return true;
+}
+
 inline bool isReservedAddress(uintptr_t address)
 {
     return address >= kApertureBase && address - kApertureBase < kApertureLength;
@@ -159,6 +170,82 @@ inline uint64_t contiguousElementCount(const uint64_t *shapes, const uint64_t *s
         elements = expected_stride;
     }
     return elements;
+}
+
+struct ElementRange {
+    uint64_t offset;
+    uint64_t count;
+};
+
+struct TensorAccessPlan {
+    uint64_t logicalElements;
+    uint64_t storageElements;
+    std::vector<ElementRange> ranges;
+};
+
+inline TensorAccessPlan tensorAccessPlan(const uint64_t *shapes, const uint64_t *strides, size_t rank,
+                                         uint64_t maxLogicalElements = std::numeric_limits<uint64_t>::max())
+{
+    if (shapes == nullptr || strides == nullptr || rank == 0 || rank > 5) {
+        throw Error(ErrorCode::BadMemref);
+    }
+
+    uint64_t logicalElements = 1;
+    uint64_t maxOffset = 0;
+    for (size_t index = 0; index < rank; ++index) {
+        if (shapes[index] == 0 || strides[index] == 0 ||
+            !checkedMul(logicalElements, shapes[index], &logicalElements)) {
+            throw Error(ErrorCode::BadMemref);
+        }
+        uint64_t dimOffset = 0;
+        if (!checkedMul(shapes[index] - 1, strides[index], &dimOffset) ||
+            !checkedAdd(maxOffset, dimOffset, &maxOffset)) {
+            throw Error(ErrorCode::BadMemref);
+        }
+    }
+    if (logicalElements > maxLogicalElements || logicalElements > std::numeric_limits<size_t>::max() ||
+        maxOffset == std::numeric_limits<uint64_t>::max()) {
+        throw Error(ErrorCode::BadMemref);
+    }
+
+    std::vector<uint64_t> offsets;
+    offsets.reserve(static_cast<size_t>(logicalElements));
+    for (uint64_t linear = 0; linear < logicalElements; ++linear) {
+        uint64_t remainder = linear;
+        uint64_t offset = 0;
+        for (size_t reverse = 0; reverse < rank; ++reverse) {
+            const size_t index = rank - reverse - 1;
+            const uint64_t coordinate = remainder % shapes[index];
+            remainder /= shapes[index];
+            uint64_t term = 0;
+            if (!checkedMul(coordinate, strides[index], &term) || !checkedAdd(offset, term, &offset)) {
+                throw Error(ErrorCode::BadMemref);
+            }
+        }
+        offsets.push_back(offset);
+    }
+    std::sort(offsets.begin(), offsets.end());
+
+    TensorAccessPlan plan{logicalElements, maxOffset + 1, {}};
+    plan.ranges.reserve(offsets.size());
+    for (uint64_t offset : offsets) {
+        if (!plan.ranges.empty()) {
+            ElementRange &last = plan.ranges.back();
+            uint64_t lastEnd = 0;
+            if (!checkedAdd(last.offset, last.count, &lastEnd)) {
+                throw Error(ErrorCode::BadMemref);
+            }
+            if (offset < lastEnd) {
+                throw Error(ErrorCode::BadMemref);
+            }
+            if (offset == lastEnd) {
+                ++last.count;
+                continue;
+            }
+        }
+        plan.ranges.push_back(ElementRange{offset, 1});
+    }
+    return plan;
 }
 
 struct Resolution {

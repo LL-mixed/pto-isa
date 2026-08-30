@@ -231,39 +231,44 @@ PTO_INTERNAL void TLOAD_TILE_IMPL(TileData &dst, GlobalData &src)
                   "Only ND, DN and NZ GLobal Tensors are currently supported");
     auto *source = src.data();
     if (cpu::ub_gm::isReservedAddress(reinterpret_cast<uintptr_t>(source))) {
-        if constexpr (GlobalData::layout != pto::Layout::ND) {
+        const uint64_t shapes[5] = {
+            static_cast<uint64_t>(src.GetShape(pto::GlobalTensorDim::DIM_0)),
+            static_cast<uint64_t>(src.GetShape(pto::GlobalTensorDim::DIM_1)),
+            static_cast<uint64_t>(src.GetShape(pto::GlobalTensorDim::DIM_2)),
+            static_cast<uint64_t>(src.GetShape(pto::GlobalTensorDim::DIM_3)),
+            static_cast<uint64_t>(src.GetShape(pto::GlobalTensorDim::DIM_4)),
+        };
+        const uint64_t strides[5] = {
+            static_cast<uint64_t>(src.GetStride(pto::GlobalTensorDim::DIM_0)),
+            static_cast<uint64_t>(src.GetStride(pto::GlobalTensorDim::DIM_1)),
+            static_cast<uint64_t>(src.GetStride(pto::GlobalTensorDim::DIM_2)),
+            static_cast<uint64_t>(src.GetStride(pto::GlobalTensorDim::DIM_3)),
+            static_cast<uint64_t>(src.GetStride(pto::GlobalTensorDim::DIM_4)),
+        };
+        uint64_t tileElements = 0;
+        if (!cpu::ub_gm::checkedMul(static_cast<uint64_t>(TileData::Rows), static_cast<uint64_t>(TileData::Cols),
+                                    &tileElements)) {
             throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::BadMemref);
-        } else {
-            const uint64_t shapes[5] = {
-                static_cast<uint64_t>(src.GetShape(pto::GlobalTensorDim::DIM_0)),
-                static_cast<uint64_t>(src.GetShape(pto::GlobalTensorDim::DIM_1)),
-                static_cast<uint64_t>(src.GetShape(pto::GlobalTensorDim::DIM_2)),
-                static_cast<uint64_t>(src.GetShape(pto::GlobalTensorDim::DIM_3)),
-                static_cast<uint64_t>(src.GetShape(pto::GlobalTensorDim::DIM_4)),
-            };
-            const uint64_t strides[5] = {
-                static_cast<uint64_t>(src.GetStride(pto::GlobalTensorDim::DIM_0)),
-                static_cast<uint64_t>(src.GetStride(pto::GlobalTensorDim::DIM_1)),
-                static_cast<uint64_t>(src.GetStride(pto::GlobalTensorDim::DIM_2)),
-                static_cast<uint64_t>(src.GetStride(pto::GlobalTensorDim::DIM_3)),
-                static_cast<uint64_t>(src.GetStride(pto::GlobalTensorDim::DIM_4)),
-            };
-            const uint64_t elements = cpu::ub_gm::contiguousElementCount(shapes, strides, 5);
-            if (elements > std::numeric_limits<uint64_t>::max() / sizeof(typename GlobalData::DType) ||
-                elements > std::numeric_limits<size_t>::max()) {
-                throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::BadMemref);
-            }
-            const uint64_t bytes = elements * sizeof(typename GlobalData::DType);
-            std::vector<typename GlobalData::DType> scratch(static_cast<size_t>(elements));
-            if (!cpu::ub_gm::read(source, scratch.data(), bytes)) {
+        }
+        const cpu::ub_gm::TensorAccessPlan plan = cpu::ub_gm::tensorAccessPlan(shapes, strides, 5, tileElements);
+        uint64_t storageBytes = 0;
+        if (!cpu::ub_gm::checkedMul(plan.storageElements, sizeof(typename GlobalData::DType), &storageBytes) ||
+            plan.storageElements > std::numeric_limits<size_t>::max() / sizeof(typename GlobalData::DType)) {
+            throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::BadMemref);
+        }
+        (void)cpu::ub_gm::resolve(reinterpret_cast<uintptr_t>(source), storageBytes, cpu::ub_gm::Access::Read);
+        std::vector<typename GlobalData::DType> scratch(static_cast<size_t>(plan.storageElements));
+        for (const cpu::ub_gm::ElementRange &range : plan.ranges) {
+            uint64_t rangeBytes = 0;
+            if (!cpu::ub_gm::checkedMul(range.count, sizeof(typename GlobalData::DType), &rangeBytes) ||
+                !cpu::ub_gm::read(source + range.offset, scratch.data() + range.offset, rangeBytes)) {
                 throw cpu::ub_gm::Error(cpu::ub_gm::ErrorCode::ExecutionFailed);
             }
-            TLoad<TileData, GlobalData>(
-                dst.data(), scratch.data(), shapes[0], shapes[1], shapes[2], shapes[3], shapes[4], strides[0],
-                strides[1], strides[2], strides[3], strides[4], dst.GetValidRow(), dst.GetValidCol()
-            );
-            return;
         }
+        TLoad<TileData, GlobalData>(dst.data(), scratch.data(), shapes[0], shapes[1], shapes[2], shapes[3], shapes[4],
+                                    strides[0], strides[1], strides[2], strides[3], strides[4], dst.GetValidRow(),
+                                    dst.GetValidCol());
+        return;
     }
     TLoad<TileData, GlobalData>(dst.data(), source, src.GetShape(pto::GlobalTensorDim::DIM_0),
                                 src.GetShape(pto::GlobalTensorDim::DIM_1), src.GetShape(pto::GlobalTensorDim::DIM_2),

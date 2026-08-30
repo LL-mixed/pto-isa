@@ -51,6 +51,61 @@ void LaunchTAdd(T *out, T *src0, T *src1, void *stream)
         runTAdd<T, kGRows_, kGCols_, kTRows_, kTCols_>(out, src0, src1);
 }
 
+template <typename GlobalData, typename TileData>
+AICORE void runTAddLayout(__gm__ float __out__ *out, __gm__ float __in__ *src0, __gm__ float __in__ *src1,
+                          int validRows, int validCols)
+{
+    TileData src0Tile(validRows, validCols);
+    TileData src1Tile(validRows, validCols);
+    TileData dstTile(validRows, validCols);
+    TASSIGN(src0Tile, 0x0);
+    TASSIGN(src1Tile, 0x4000);
+    TASSIGN(dstTile, 0x8000);
+
+    GlobalData src0Global(src0);
+    GlobalData src1Global(src1);
+    GlobalData dstGlobal(out);
+
+    TLOAD(src0Tile, src0Global);
+    TLOAD(src1Tile, src1Global);
+    set_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+    wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID0);
+    TADD(dstTile, src0Tile, src1Tile);
+    set_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+    wait_flag(PIPE_V, PIPE_MTE3, EVENT_ID0);
+    TSTORE(dstGlobal, dstTile);
+}
+
+void LaunchTAddUbGmStrided(float *out, float *src0, float *src1, void *stream)
+{
+    (void)stream;
+    using TensorShape = Shape<1, 1, 1, 3, 5>;
+    using TensorStride = Stride<24, 24, 24, 8, 1>;
+    using GlobalData = GlobalTensor<float, TensorShape, TensorStride, Layout::ND>;
+    using TileData = Tile<TileType::Vec, float, 4, 8, BLayout::RowMajor, -1, -1>;
+    runTAddLayout<GlobalData, TileData>(out, src0, src1, 3, 5);
+}
+
+void LaunchTAddUbGmDn(float *out, float *src0, float *src1, void *stream)
+{
+    (void)stream;
+    using TensorShape = Shape<1, 1, 1, 3, 5>;
+    using TensorStride = Stride<15, 15, 15, 1, 3>;
+    using GlobalData = GlobalTensor<float, TensorShape, TensorStride, Layout::DN>;
+    using TileData = Tile<TileType::Vec, float, 8, 8, BLayout::ColMajor, -1, -1>;
+    runTAddLayout<GlobalData, TileData>(out, src0, src1, 3, 5);
+}
+
+void LaunchTAddUbGmNz(float *out, float *src0, float *src1, void *stream)
+{
+    (void)stream;
+    using TensorShape = Shape<1, 1, 1, 16, 8>;
+    using TensorStride = Stride<128, 128, 128, 8, 1>;
+    using GlobalData = GlobalTensor<float, TensorShape, TensorStride, Layout::NZ>;
+    using TileData = Tile<TileType::Vec, float, 16, 8, BLayout::ColMajor, -1, -1, SLayout::RowMajor, 512>;
+    runTAddLayout<GlobalData, TileData>(out, src0, src1, 16, 8);
+}
+
 template void LaunchTAdd<float, 64, 64, 64, 64>(float *out, float *src0, float *src1, void *stream);
 template void LaunchTAdd<float, 3, 5, 4, 8>(float *out, float *src0, float *src1, void *stream);
 template void LaunchTAdd<int32_t, 64, 64, 64, 64>(int32_t *out, int32_t *src0, int32_t *src1, void *stream);

@@ -8,6 +8,7 @@ INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A
 See LICENSE in the root of the software repository for the full text of the License.
 */
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -23,6 +24,10 @@ using namespace PtoTestCommon;
 
 template <typename T, int kGRows_, int kGCols_, int kTRows_, int kTCols_>
 void LaunchTAdd(T *out, T *src0, T *src1, void *stream);
+
+void LaunchTAddUbGmStrided(float *out, float *src0, float *src1, void *stream);
+void LaunchTAddUbGmDn(float *out, float *src0, float *src1, void *stream);
+void LaunchTAddUbGmNz(float *out, float *src0, float *src1, void *stream);
 
 namespace {
 
@@ -63,6 +68,12 @@ struct MockRegion {
     std::vector<uint8_t> bytes;
 };
 
+struct AccessRecord {
+    uint64_t binding_id;
+    uint64_t ub_gm_addr;
+    uint64_t length;
+};
+
 struct MockUbGm {
     std::array<MockRegion, 3> regions;
     uint64_t read_count{0};
@@ -70,6 +81,8 @@ struct MockUbGm {
     uint64_t fence_count{0};
     uint64_t read_bytes{0};
     uint64_t write_bytes{0};
+    std::vector<AccessRecord> reads;
+    std::vector<AccessRecord> writes;
     bool fail_read{false};
 
     MockRegion *find(uint64_t binding_id, uint64_t ub_gm_addr, uint64_t length)
@@ -103,6 +116,7 @@ int mockRead(
     std::memcpy(dst, region->bytes.data() + offset, length);
     ++mock->read_count;
     mock->read_bytes += length;
+    mock->reads.push_back({binding_id, ub_gm_addr, length});
     return 0;
 }
 
@@ -122,6 +136,7 @@ int mockWrite(
     std::memcpy(region->bytes.data() + offset, src, length);
     ++mock->write_count;
     mock->write_bytes += length;
+    mock->writes.push_back({binding_id, ub_gm_addr, length});
     return 0;
 }
 
@@ -200,6 +215,13 @@ void expect_ub_gm_error(const std::function<void()> &operation, ErrorCode expect
         EXPECT_EQ(error.code(), expected);
         EXPECT_STREQ(error.what(), pto::cpu::ub_gm::errorCodeString(expected));
     }
+}
+
+void expect_access(const AccessRecord &record, uint64_t bindingId, uint64_t address, uint64_t length)
+{
+    EXPECT_EQ(record.binding_id, bindingId);
+    EXPECT_EQ(record.ub_gm_addr, address);
+    EXPECT_EQ(record.length, length);
 }
 
 } // namespace
@@ -337,6 +359,131 @@ TEST_F(TADDTest, case_ub_gm_contiguous_tail_tile)
     EXPECT_EQ(run.backend.read_bytes, 15u * sizeof(float) * 2);
     EXPECT_EQ(run.backend.write_bytes, 15u * sizeof(float));
     for (size_t index = 0; index < 15; ++index) {
+        EXPECT_FLOAT_EQ(run.output(index), static_cast<float>(index * 3));
+    }
+}
+
+TEST_F(TADDTest, case_ub_gm_access_plan_coalesces_strided_rows)
+{
+    const uint64_t shapes[5] = {1, 1, 1, 3, 5};
+    const uint64_t strides[5] = {24, 24, 24, 8, 1};
+
+    const pto::cpu::ub_gm::TensorAccessPlan plan = pto::cpu::ub_gm::tensorAccessPlan(shapes, strides, 5, 32);
+
+    ASSERT_EQ(plan.logicalElements, 15u);
+    ASSERT_EQ(plan.storageElements, 21u);
+    ASSERT_EQ(plan.ranges.size(), 3u);
+    EXPECT_EQ(plan.ranges[0].offset, 0u);
+    EXPECT_EQ(plan.ranges[0].count, 5u);
+    EXPECT_EQ(plan.ranges[1].offset, 8u);
+    EXPECT_EQ(plan.ranges[1].count, 5u);
+    EXPECT_EQ(plan.ranges[2].offset, 16u);
+    EXPECT_EQ(plan.ranges[2].count, 5u);
+}
+
+TEST_F(TADDTest, case_ub_gm_access_plan_rejects_overlapping_strides)
+{
+    const uint64_t shapes[5] = {1, 1, 1, 2, 2};
+    const uint64_t strides[5] = {4, 4, 4, 1, 1};
+
+    expect_ub_gm_error([&]() { (void)pto::cpu::ub_gm::tensorAccessPlan(shapes, strides, 5, 4); }, ErrorCode::BadMemref);
+}
+
+TEST_F(TADDTest, case_ub_gm_access_plan_rejects_tile_overflow)
+{
+    const uint64_t shapes[5] = {1, 1, 1, 2, 3};
+    const uint64_t strides[5] = {6, 6, 6, 3, 1};
+
+    expect_ub_gm_error([&]() { (void)pto::cpu::ub_gm::tensorAccessPlan(shapes, strides, 5, 5); }, ErrorCode::BadMemref);
+}
+
+TEST_F(TADDTest, case_ub_gm_strided_nd_uses_row_fragments)
+{
+    MockVectorAddRun run;
+    std::fill(run.backend.regions[2].bytes.begin(), run.backend.regions[2].bytes.end(), 0xa5);
+    ScopedUbGmRunContext scope(&run.context);
+
+    LaunchTAddUbGmStrided(reinterpret_cast<float *>(run.bindings[2].aperture_base),
+                          reinterpret_cast<float *>(run.bindings[0].aperture_base),
+                          reinterpret_cast<float *>(run.bindings[1].aperture_base), nullptr);
+    pto::cpu::ub_gm::fenceWritableBindings(run.context);
+
+    ASSERT_EQ(run.backend.reads.size(), 6u);
+    ASSERT_EQ(run.backend.writes.size(), 3u);
+    EXPECT_EQ(run.backend.fence_count, 1u);
+    EXPECT_EQ(run.backend.read_bytes, 15u * sizeof(float) * 2);
+    EXPECT_EQ(run.backend.write_bytes, 15u * sizeof(float));
+    for (size_t row = 0; row < 3; ++row) {
+        const uint64_t elementOffset = row * 8;
+        expect_access(run.backend.reads[row], 41, 0x00200000 + elementOffset * sizeof(float), 5 * sizeof(float));
+        expect_access(run.backend.reads[row + 3], 42, 0x00300000 + elementOffset * sizeof(float), 5 * sizeof(float));
+        expect_access(run.backend.writes[row], 43, 0x00400000 + elementOffset * sizeof(float), 5 * sizeof(float));
+        for (size_t col = 0; col < 5; ++col) {
+            const size_t index = elementOffset + col;
+            EXPECT_FLOAT_EQ(run.output(index), static_cast<float>(index * 3));
+        }
+    }
+    for (size_t index : {5u, 6u, 7u, 13u, 14u, 15u}) {
+        const uint8_t *bytes = run.backend.regions[2].bytes.data() + index * sizeof(float);
+        EXPECT_TRUE(std::all_of(bytes, bytes + sizeof(float), [](uint8_t byte) { return byte == 0xa5; }));
+    }
+}
+
+TEST_F(TADDTest, case_ub_gm_strided_nd_preflights_full_storage_span)
+{
+    MockVectorAddRun run;
+    run.bindings[0].aperture_length = 20 * sizeof(float);
+    ScopedUbGmRunContext scope(&run.context);
+
+    expect_ub_gm_error(
+        [&]() {
+            LaunchTAddUbGmStrided(reinterpret_cast<float *>(run.bindings[2].aperture_base),
+                                  reinterpret_cast<float *>(run.bindings[0].aperture_base),
+                                  reinterpret_cast<float *>(run.bindings[1].aperture_base), nullptr);
+        },
+        ErrorCode::BadMemref);
+    EXPECT_EQ(run.backend.read_count, 0u);
+    EXPECT_EQ(run.backend.write_count, 0u);
+}
+
+TEST_F(TADDTest, case_ub_gm_dn_uses_contiguous_callbacks)
+{
+    MockVectorAddRun run;
+    ScopedUbGmRunContext scope(&run.context);
+
+    LaunchTAddUbGmDn(reinterpret_cast<float *>(run.bindings[2].aperture_base),
+                     reinterpret_cast<float *>(run.bindings[0].aperture_base),
+                     reinterpret_cast<float *>(run.bindings[1].aperture_base), nullptr);
+    pto::cpu::ub_gm::fenceWritableBindings(run.context);
+
+    ASSERT_EQ(run.backend.reads.size(), 2u);
+    ASSERT_EQ(run.backend.writes.size(), 1u);
+    EXPECT_EQ(run.backend.fence_count, 1u);
+    expect_access(run.backend.reads[0], 41, 0x00200000, 15 * sizeof(float));
+    expect_access(run.backend.reads[1], 42, 0x00300000, 15 * sizeof(float));
+    expect_access(run.backend.writes[0], 43, 0x00400000, 15 * sizeof(float));
+    for (size_t index = 0; index < 15; ++index) {
+        EXPECT_FLOAT_EQ(run.output(index), static_cast<float>(index * 3));
+    }
+}
+
+TEST_F(TADDTest, case_ub_gm_nz_uses_contiguous_callbacks)
+{
+    MockVectorAddRun run;
+    ScopedUbGmRunContext scope(&run.context);
+
+    LaunchTAddUbGmNz(reinterpret_cast<float *>(run.bindings[2].aperture_base),
+                     reinterpret_cast<float *>(run.bindings[0].aperture_base),
+                     reinterpret_cast<float *>(run.bindings[1].aperture_base), nullptr);
+    pto::cpu::ub_gm::fenceWritableBindings(run.context);
+
+    ASSERT_EQ(run.backend.reads.size(), 2u);
+    ASSERT_EQ(run.backend.writes.size(), 1u);
+    EXPECT_EQ(run.backend.fence_count, 1u);
+    expect_access(run.backend.reads[0], 41, 0x00200000, 128 * sizeof(float));
+    expect_access(run.backend.reads[1], 42, 0x00300000, 128 * sizeof(float));
+    expect_access(run.backend.writes[0], 43, 0x00400000, 128 * sizeof(float));
+    for (size_t index = 0; index < 128; ++index) {
         EXPECT_FLOAT_EQ(run.output(index), static_cast<float>(index * 3));
     }
 }
