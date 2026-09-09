@@ -360,6 +360,10 @@ struct ElementOpCal<DType, ElementOp::OP_EXP> {
     {
         if constexpr (std::is_same_v<DType, aclFloat16>) {
             dst = static_cast<aclFloat16>(expf(static_cast<float>(src)));
+        } else if constexpr (std::is_same_v<DType, float>) {
+            // Preserve the FP32 libm path; promoting to double can change
+            // rounding before a subsequent FP16 tensor boundary.
+            dst = std::exp(src);
         } else {
             dst = static_cast<DType>(std::exp(static_cast<double>(src)));
         }

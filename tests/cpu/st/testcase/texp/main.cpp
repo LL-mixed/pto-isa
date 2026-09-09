@@ -11,9 +11,40 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include "test_common.h"
 #include <pto/pto-inst.hpp>
 #include <gtest/gtest.h>
+#include <array>
+#include <cmath>
+#include <cstring>
 
 using namespace std;
 using namespace PtoTestCommon;
+
+TEST(TEXPPrecision, Fp32UsesFloatOverload)
+{
+    constexpr int count = 256;
+    using TileData = pto::Tile<pto::TileType::Vec, float, 1, count>;
+    using GlobalData = pto::GlobalTensor<float, pto::Shape<1, 1, 1, 1, count>,
+                                       pto::Stride<count, count, count, count, 1>>;
+    std::array<float, count> input{}, output{};
+    float (*volatile exp32)(float) = std::exp;
+    auto bits = [](float value) {
+        uint32_t result;
+        std::memcpy(&result, &value, sizeof(result));
+        return result;
+    };
+    for (int batch = 0; batch < 64; ++batch) {
+        for (int i = 0; i < count; ++i) {
+            input[i] = float(i + batch * count - 8192) / 397.0f;
+        }
+        TileData source, destination;
+        GlobalData src(input.data()), dst(output.data());
+        pto::TLOAD(source, src);
+        pto::TEXP(destination, source);
+        pto::TSTORE(dst, destination);
+        for (int i = 0; i < count; ++i) {
+            EXPECT_EQ(bits(output[i]), bits(exp32(input[i]))) << "input=" << input[i];
+        }
+    }
+}
 
 class TEXPTest : public testing::Test {
 protected:
