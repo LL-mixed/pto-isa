@@ -826,6 +826,11 @@ TEST_F(TPushPopCVNoSplitTest, cube_to_vector_no_split_gm_slot_uses_dynamic_valid
     runCubeToVectorNoSplitGmSlotUsesDynamicValidShape<float, 16, 32, 16, 32>();
 }
 
+TEST_F(TPushPopCVNoSplitTest, cube_to_vector_no_split_gm_slot_uses_partial_dynamic_shape_float_32x64)
+{
+    runCubeToVectorNoSplitGmSlotUsesDynamicValidShape<float, 32, 64, 16, 32>();
+}
+
 TEST_F(TPushPopCVNoSplitTest, both_direction_no_split_c2v_then_v2c_float_16x32)
 {
     runBothDirectionNoSplitC2VThenV2C<float, 16, 32>();
