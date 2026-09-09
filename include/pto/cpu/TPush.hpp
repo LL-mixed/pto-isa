@@ -1060,17 +1060,21 @@ PTO_INTERNAL void TPush_gm(Pipe &pipe, TileProd &tile, size_t entryBase)
     using DstT = FixpipeConsType<TileProd, TConfig>;
     using TileCons = FixpipeVecTile<TileProd, DstT, TConfig::LayoutMode>;
 
-    using SrcT = typename TileProd::DType;
-    constexpr int rows = TileProd::Rows;
-    constexpr int cols = TileProd::Cols;
+    // GM slots contain the valid footprint, not the padded physical tile.
+    // Use runtime extents for both static and dynamic valid shapes so TSTORE
+    // cannot walk beyond the slot when the producer has padding rows/columns.
+    const int rows = tile.GetValidRow();
+    const int cols = tile.GetValidCol();
     std::size_t subOffset = 0;
     if constexpr (Split != TileSplitAxis::TILE_NO_SPLIT) {
         subOffset = static_cast<std::size_t>(get_subblockid()) * rows * cols * sizeof(DstT);
     }
-    using GlobalData = GlobalTensor<DstT, Shape<1, 1, 1, rows, cols>, Stride<1, 1, 1, cols, 1>>;
+    using GmShape = Shape<1, 1, 1, DYNAMIC, DYNAMIC>;
+    using GmStride = Stride<1, 1, 1, DYNAMIC, 1>;
+    using GlobalData = GlobalTensor<DstT, GmShape, GmStride>;
     auto *addr = reinterpret_cast<__gm__ DstT *>(reinterpret_cast<std::uintptr_t>(pipe.fifo.GM_SLOT_BUFFER) +
                                                  entryBase + subOffset);
-    GlobalData globalData(addr);
+    GlobalData globalData(addr, GmShape(rows, cols), GmStride(cols));
     TSTORE(globalData, tile);
 }
 
