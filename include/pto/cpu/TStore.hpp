@@ -13,7 +13,10 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <pto/common/constants.hpp>
 #include <cassert>
+#include <algorithm>
+#include <cstring>
 #include <limits>
+#include <type_traits>
 #include "pto/cpu/parallel.hpp"
 #include "pto/cpu/ub_gm_access.hpp"
 #include "common.hpp"
@@ -60,6 +63,44 @@ __tf__ PTO_INLINE void TStore(GlobalData& dst, TileData& src, const std::vector<
         dst.GetStride(GlobalTensorDim::DIM_0), dst.GetStride(GlobalTensorDim::DIM_1),
         dst.GetStride(GlobalTensorDim::DIM_2), dst.GetStride(GlobalTensorDim::DIM_3),
         dst.GetStride(GlobalTensorDim::DIM_4)};
+
+    if constexpr (HasSFractal<TileData>::value) {
+        if constexpr (
+            GlobalData::layout == Layout::ND && TileData::isRowMajor && TileData::SFractal == SLayout::NoneBox &&
+            quantMode == QuantMode_t::NoQuant && !applyRelu && atomicType == AtomicType::AtomicNone &&
+            std::is_same_v<DT, ST> && !IsTwinType<DT>() && std::is_trivially_copyable_v<DT>) {
+            const size_t rowBytes = validCol * sizeof(DT);
+            bool aligned = validCol > 0 && validCol <= static_cast<size_t>(shapes[4]) && strides[4] == 1 &&
+                           (rowBytes & 15) == 0 && (TileData::Cols * sizeof(DT) & 15) == 0 &&
+                           (reinterpret_cast<uintptr_t>(src.data()) & 15) == 0 &&
+                           (reinterpret_cast<uintptr_t>(dst.data()) & 15) == 0;
+            for (size_t axis = 0; axis < 4; ++axis) {
+                if (shapes[axis] > 1 && (static_cast<size_t>(strides[axis]) * sizeof(DT) & 15) != 0) {
+                    aligned = false;
+                }
+            }
+            if (aligned) {
+                for (size_t row = 0; row < validRow; ++row) {
+                    const size_t dstOffset =
+                        MapTransferIndicesToGlobalOffset<GlobalData, TileData>(row, 0, shapes, strides);
+                    const size_t srcOffset = GetTileElementOffset<TileData>(row, 0);
+                    auto* target = reinterpret_cast<unsigned char*>(dst.data() + dstOffset);
+                    const auto* source = reinterpret_cast<const unsigned char*>(src.data() + srcOffset);
+                    size_t remaining = rowBytes;
+                    while (remaining != 0) {
+                        // Keep vector accesses within a page for memory-mapped global buffers.
+                        const size_t chunk =
+                            std::min(remaining, size_t(4096) - (reinterpret_cast<uintptr_t>(target) & 4095));
+                        std::memcpy(target, source, chunk);
+                        target += chunk;
+                        source += chunk;
+                        remaining -= chunk;
+                    }
+                }
+                return;
+            }
+        }
+    }
 
     uint64_t scalar = 0;
     for (size_t row = 0; row < validRow; ++row) {

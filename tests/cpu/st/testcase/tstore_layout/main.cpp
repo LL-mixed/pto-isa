@@ -14,6 +14,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #include <pto/pto-inst.hpp>
 
 #include <gtest/gtest.h>
+#include <array>
 #include <vector>
 
 using namespace pto;
@@ -28,6 +29,88 @@ protected:
     void SetUp() override {}
     void TearDown() override {}
 };
+
+template <typename T, int ValidCols, int ColumnStride, AtomicType Atomic = AtomicType::AtomicNone>
+void checkPaddedRows(int prefix = 8)
+{
+    constexpr int rows = 4;
+    constexpr int cols = 32;
+    constexpr int pitch = 80;
+    using RowTile = Tile<TileType::Vec, T, rows, cols, BLayout::RowMajor, -1, -1>;
+    using GlobalND = GlobalTensor<
+        T, pto::Shape<1, 1, 1, rows, cols>, pto::Stride<rows * pitch, rows * pitch, rows * pitch, pitch, ColumnStride>>;
+    std::vector<T> global(rows * pitch + 2 * prefix, static_cast<T>(-7));
+    RowTile src(3, ValidCols);
+    TASSIGN(src, 0);
+    for (int row = 0; row < rows; ++row) {
+        for (int col = 0; col < cols; ++col) {
+            src.SetElement(row, col, static_cast<T>(row * cols + col + 1));
+        }
+    }
+    GlobalND dst(
+        global.data() + prefix, pto::Shape<1, 1, 1, rows, cols>(),
+        pto::Stride<rows * pitch, rows * pitch, rows * pitch, pitch, ColumnStride>());
+    TSTORE<RowTile, GlobalND, Atomic>(dst, src);
+    for (size_t index = 0; index < global.size(); ++index) {
+        float expected = -7;
+        for (int row = 0; row < 3; ++row) {
+            for (int col = 0; col < ValidCols; ++col) {
+                if (index == static_cast<size_t>(prefix + row * pitch + col * ColumnStride)) {
+                    expected = static_cast<float>(row * cols + col + 1);
+                    if constexpr (Atomic == AtomicType::AtomicAdd) {
+                        expected -= 7;
+                    }
+                }
+            }
+        }
+        EXPECT_FLOAT_EQ(static_cast<float>(global[index]), expected) << "element " << index;
+    }
+}
+
+TEST_F(TStoreLayoutTest, contiguous_rows_preserve_pitch_and_inactive_rows) { checkPaddedRows<float, 16, 1>(); }
+
+TEST_F(TStoreLayoutTest, partial_and_strided_rows_preserve_untouched_values)
+{
+    checkPaddedRows<float, 9, 1>();
+    checkPaddedRows<float, 16, 2>();
+    checkPaddedRows<float, 16, 1>(9);
+}
+
+TEST_F(TStoreLayoutTest, contiguous_atomic_store_still_adds) { checkPaddedRows<float, 16, 1, AtomicType::AtomicAdd>(); }
+
+TEST_F(TStoreLayoutTest, row_crossing_page_boundaries_preserves_canaries)
+{
+    constexpr size_t cols = 2048;
+    constexpr size_t begin = 4096 - 16;
+    alignas(4096) std::array<unsigned char, 16384> bytes;
+    bytes.fill(0x5a);
+    using RowTile = Tile<TileType::Vec, float, 1, cols>;
+    using GlobalND = GlobalTensor<float, pto::Shape<1, 1, 1, 1, cols>, pto::Stride<cols, cols, cols, cols, 1>>;
+    RowTile src;
+    TASSIGN(src, 0);
+    for (size_t col = 0; col < cols; ++col) {
+        src.SetElement(0, col, static_cast<float>(col % 257));
+    }
+    auto* output = reinterpret_cast<float*>(bytes.data() + begin);
+    GlobalND dst(output, pto::Shape<1, 1, 1, 1, cols>(), pto::Stride<cols, cols, cols, cols, 1>());
+    TSTORE(dst, src);
+    for (size_t col = 0; col < cols; ++col) {
+        EXPECT_FLOAT_EQ(output[col], static_cast<float>(col % 257));
+    }
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        if (i < begin || i >= begin + cols * sizeof(float)) {
+            EXPECT_EQ(bytes[i], 0x5a) << "canary " << i;
+        }
+    }
+}
+
+#if defined(CPU_SIM_BFLOAT_ENABLED)
+TEST_F(TStoreLayoutTest, contiguous_bfloat_rows_preserve_pitch_and_inactive_rows)
+{
+    checkPaddedRows<bfloat16_t, 16, 1>();
+    checkPaddedRows<bfloat16_t, 9, 1>();
+}
+#endif
 
 TEST_F(TStoreLayoutTest, store_colmajor_tile_through_nd_tensor_is_contiguous)
 {
