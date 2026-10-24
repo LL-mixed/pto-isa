@@ -11,6 +11,9 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #ifndef TGET_HPP
 #define TGET_HPP
 
+#include <algorithm>
+#include <cstring>
+#include <type_traits>
 #include <pto/common/pto_tile.hpp>
 #include "pto/cpu/tile_offsets.hpp"
 #include "pto/cpu/parallel.hpp"
@@ -68,6 +71,40 @@ PTO_INTERNAL void Copy_Data(GlobalDstData& dstTensor, GlobalSrcData& srcTensor)
         for (size_t j = 0; j < shape[1]; j++) {
             for (size_t k = 0; k < shape[2]; k++) {
                 for (size_t l = 0; l < shape[3]; l++) {
+                    if constexpr (
+                        atomicType == AtomicType::AtomicNone &&
+                        std::is_same_v<typename GlobalDstData::DType, typename GlobalSrcData::DType> &&
+                        std::is_trivially_copyable_v<typename GlobalDstData::DType> &&
+                        !IsTwinType<typename GlobalDstData::DType>()) {
+                        const int64_t dstIndex =
+                            i * dstStride[0] + j * dstStride[1] + k * dstStride[2] + l * dstStride[3];
+                        const int64_t srcIndex =
+                            i * srcStride[0] + j * srcStride[1] + k * srcStride[2] + l * srcStride[3];
+                        auto* target = reinterpret_cast<unsigned char*>(dst + dstIndex);
+                        const auto* source = reinterpret_cast<const unsigned char*>(src + srcIndex);
+                        const uintptr_t targetAddress = reinterpret_cast<uintptr_t>(target);
+                        const uintptr_t sourceAddress = reinterpret_cast<uintptr_t>(source);
+                        const uintptr_t distance = targetAddress > sourceAddress ?
+                                                       targetAddress - sourceAddress : sourceAddress - targetAddress;
+                        const size_t rowBytes = static_cast<size_t>(shape[4]) * sizeof(typename GlobalDstData::DType);
+                        if (shape[4] > 0 && dstStride[4] == 1 && srcStride[4] == 1 &&
+                            rowBytes / sizeof(typename GlobalDstData::DType) == static_cast<size_t>(shape[4]) &&
+                            (rowBytes & 15) == 0 && (targetAddress & 15) == 0 && (sourceAddress & 15) == 0 &&
+                            distance >= rowBytes) {
+                            size_t remaining = rowBytes;
+                            while (remaining != 0) {
+                                // Keep both ends within a page for memory-mapped peer windows.
+                                const size_t chunk = std::min(
+                                    remaining, std::min(size_t(4096) - (reinterpret_cast<uintptr_t>(target) & 4095),
+                                                        size_t(4096) - (reinterpret_cast<uintptr_t>(source) & 4095)));
+                                std::memcpy(target, source, chunk);
+                                target += chunk;
+                                source += chunk;
+                                remaining -= chunk;
+                            }
+                            continue;
+                        }
+                    }
                     for (size_t m = 0; m < shape[4]; m++) {
                         const int64_t dstIndex = i * dstStride[0] + j * dstStride[1] + k * dstStride[2] +
                                                  l * dstStride[3] + m * dstStride[4];
