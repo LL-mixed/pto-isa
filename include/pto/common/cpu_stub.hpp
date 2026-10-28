@@ -12,6 +12,9 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #define PTO_CPUSTUB_HPP
 
 #include <cstdint>
+#include <atomic>
+#include <limits>
+#include <stdexcept>
 #include <cstdlib>
 #include <cstring>
 #include <cassert>
@@ -634,6 +637,27 @@ inline constexpr bool all_events_v = (is_event<Ts>::value && ...);
 
 #if defined(__CPU_SIM)
 namespace pto {
+inline void CPU_SYNCALL_SOFT_BARRIER(int32_t* workspace, int32_t participants)
+{
+    if (workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % alignof(int32_t) != 0 || participants <= 0) {
+        throw std::invalid_argument("CPU soft SYNCALL requires aligned storage and an explicit positive participant count");
+    }
+    std::atomic_ref<int32_t> counter(*workspace);
+    const int32_t current = counter.load(std::memory_order_acquire);
+    if (current < 0 || current > std::numeric_limits<int32_t>::max() - participants) {
+        throw std::overflow_error("CPU soft SYNCALL counter must be reset before epoch overflow");
+    }
+    const int32_t before = counter.fetch_add(1, std::memory_order_acq_rel);
+    const int64_t target = (static_cast<int64_t>(before) / participants + 1) * participants;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (counter.load(std::memory_order_acquire) < target) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            throw std::runtime_error("CPU soft SYNCALL timed out waiting for all participants");
+        }
+        std::this_thread::yield();
+    }
+}
+
 template <SyncCoreType CoreType = SyncCoreType::AIVOnly>
 inline void SYNCALL_IMPL()
 {
@@ -644,22 +668,19 @@ template <SyncCoreType CoreType = SyncCoreType::AIVOnly>
 inline void SYNCALL_SOFT_IMPL(int32_t* gmWorkspace, int32_t usedCores)
 {
     (void)CoreType;
-    (void)gmWorkspace;
-    (void)usedCores;
+    CPU_SYNCALL_SOFT_BARRIER(gmWorkspace, usedCores);
 }
 
 inline void SYNCALL_SOFT_AIC_IMPL(int32_t* gmWorkspace, int32_t usedCores)
 {
-    (void)gmWorkspace;
-    (void)usedCores;
+    CPU_SYNCALL_SOFT_BARRIER(gmWorkspace, usedCores);
 }
 
 template <SyncCoreType CoreType = SyncCoreType::Mix>
 inline void SYNCALL_SOFT_MIX_IMPL(int32_t* gmWorkspace, int32_t usedCores)
 {
     (void)CoreType;
-    (void)gmWorkspace;
-    (void)usedCores;
+    CPU_SYNCALL_SOFT_BARRIER(gmWorkspace, usedCores);
 }
 } // namespace pto
 #endif // __CPU_SIM

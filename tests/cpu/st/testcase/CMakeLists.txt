@@ -45,6 +45,7 @@ mgather
 mgather_gm2l1
 mscatter
 setgetval
+syncall
 tabs
 tadd
 tadds
