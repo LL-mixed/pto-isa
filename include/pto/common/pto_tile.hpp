@@ -1768,7 +1768,8 @@ public:
 #endif
 #endif
 
-#if (defined(__CPU_SIM) && defined(__PTO_AUTO__)) || defined(__COSTMODEL)
+#if defined(__CPU_SIM) || defined(__COSTMODEL)
+    // UB host operators construct tiles directly and allocate on first use.
     TileDType& data()
     {
         if (!data_) {
@@ -1780,7 +1781,7 @@ public:
     const TileDType& data() const
     {
         if (!data_) {
-            internalBuffer.resize(kRowPlusOneNZ ? StorageNumel / kPackedElementsPerByte : Rows * Cols);
+            internalBuffer.resize(StorageNumel / kPackedElementsPerByte);
             data_ = internalBuffer.data();
         }
         return data_;
