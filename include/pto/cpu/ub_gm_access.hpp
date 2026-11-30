@@ -255,7 +255,7 @@ struct Resolution {
 };
 
 template <typename TileData, typename GlobalData>
-TensorAccessPlan tileAccessPlan(const GlobalData& tensor)
+TensorAccessPlan tileAccessPlan(GlobalData& tensor)
 {
     uint64_t shapes[5];
     uint64_t strides[5];
