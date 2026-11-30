@@ -36,6 +36,8 @@ TEST(TEXPPrecision, Fp32UsesFloatOverload)
             input[i] = float(i + batch * count - 8192) / 397.0f;
         }
         TileData source, destination;
+        pto::TASSIGN(source, 0);
+        pto::TASSIGN(destination, TileData::GetSizeInBytes());
         GlobalData src(input.data()), dst(output.data());
         pto::TLOAD(source, src);
         pto::TEXP(destination, source);
