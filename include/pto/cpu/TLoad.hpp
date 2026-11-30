@@ -22,6 +22,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 #include <pto/common/constants.hpp>
 #include <pto/cpu/NPUMemoryModel.hpp>
+#include <pto/cpu/TAssign.hpp>
 #include "pto/cpu/parallel.hpp"
 #include "pto/cpu/ub_gm_access.hpp"
 
@@ -563,7 +564,7 @@ PTO_INTERNAL void TLOAD_IMPL(TileData& dst, GlobalData& src)
                 }
             }
             auto host = src;
-            host.SetAddr(storage.data());
+            TASSIGN_IMPL(host, storage.data());
             TLOAD_TILE_IMPL<l2Control>(dst, host);
             return;
         }

@@ -336,7 +336,10 @@ struct ElementOpCal<DType, ElementOp::OP_EXPDIF> {
 #if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 14
 template <>
 struct ElementOpCal<half, ElementOp::OP_EXPDIF> {
-    static void apply(half& dst, const half& src0, const half& src1) { dst = std::exp(src0 - src1); }
+    static void apply(half& dst, const half& src0, const half& src1)
+    {
+        dst = static_cast<half>(std::exp(static_cast<float>(src0 - src1)));
+    }
 };
 #endif
 

@@ -12,6 +12,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 #define TSTORE_HPP
 
 #include <pto/common/constants.hpp>
+#include <pto/cpu/TAssign.hpp>
 #include <cassert>
 #include <algorithm>
 #include <cstring>
@@ -335,7 +336,7 @@ PTO_INTERNAL void TSTORE_IMPL(GlobalData& dst, TileData& src, const std::vector<
                                 cpu::ub_gm::Access::Write);
             std::vector<Element> storage(plan.storageElements);
             auto host = dst;
-            host.SetAddr(storage.data());
+            TASSIGN_IMPL(host, storage.data());
             TStore<GlobalData, TileData, quantMode, applyRelu, atomicType>(host, src, scalars);
             for (const auto& range : plan.ranges) {
                 if (!cpu::ub_gm::write(destination + range.offset, storage.data() + range.offset,
