@@ -1768,8 +1768,9 @@ public:
 #endif
 #endif
 
-#if defined(__CPU_SIM) || defined(__COSTMODEL)
-    // UB host operators construct tiles directly and allocate on first use.
+#if (defined(__CPU_SIM) && (defined(__PTO_AUTO__) || defined(PTO_CPU_LEGACY_LAZY_TILE_STORAGE))) || \
+    defined(__COSTMODEL)
+    // Legacy UB host operators opt into backing storage for directly constructed tiles.
     TileDType& data()
     {
         if (!data_) {
