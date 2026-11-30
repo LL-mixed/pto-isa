@@ -9,8 +9,26 @@ See LICENSE in the root of the software repository for the full text of the Lice
 */
 #include <pto/pto-inst.hpp>
 #include <pto/common/constants.hpp>
+#include <algorithm>
+#include <gtest/gtest.h>
 
 using namespace pto;
+
+TEST(TRowMaxEmptyLane, KeepsDestinationUnchanged)
+{
+    using SrcTile = Tile<TileType::Vec, float, 16, 16, BLayout::RowMajor, -1, -1>;
+    using DstTile = Tile<TileType::Vec, float, 16, 8, BLayout::RowMajor, -1, 1>;
+    SrcTile src(0, 16), tmp;
+    DstTile dst(0);
+    TASSIGN(dst, 0);
+    std::fill_n(dst.data(), DstTile::Numel, 123.0f);
+
+    TROWMAX(dst, src, tmp);
+
+    for (int i = 0; i < DstTile::Numel; ++i) {
+        EXPECT_EQ(dst.data()[i], 123.0f);
+    }
+}
 
 template <typename T, int kGRows_, int kGCols_, int kTRows_, int kTCols_>
 AICORE void runTROWMAX(__gm__ T __out__* out, __gm__ T __in__* src)

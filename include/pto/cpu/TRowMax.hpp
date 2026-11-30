@@ -53,10 +53,14 @@ template <typename TileDataOut, typename TileDataIn, typename TileDataTmp>
 PTO_INTERNAL void TROWMAX_IMPL(TileDataOut& dst, TileDataIn& src, TileDataTmp& tmp)
 {
     (void)tmp;
-    PTO_CPU_ASSERT(src.GetValidRow() != 0 && src.GetValidCol() != 0, "TROWMAX input must be non-empty.");
-    PTO_CPU_ASSERT(src.GetValidRow() == dst.GetValidRow(), "TROWMAX preserves row count.");
-    unsigned row = src.GetValidRow();
-    unsigned col = src.GetValidCol();
+    const unsigned row = src.GetValidRow();
+    const unsigned col = src.GetValidCol();
+    // A split AIV lane can have no query rows and no outputs to write.
+    if (row == 0 && dst.GetValidRow() == 0) {
+        return;
+    }
+    PTO_CPU_ASSERT(row != 0 && col != 0, "TROWMAX input must be non-empty.");
+    PTO_CPU_ASSERT(row == dst.GetValidRow(), "TROWMAX preserves row count.");
     TRowmax_Impl<TileDataOut, TileDataIn>(dst.data(), src.data(), row, col);
 }
 } // namespace pto
